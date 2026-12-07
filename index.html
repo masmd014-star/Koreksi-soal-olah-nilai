@@ -1,0 +1,1701 @@
+```html
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sistem Pengolah & Pengoreksi Nilai Ujian (SQLite)</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- SQL.js (SQLite in Browser) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/sql-wasm.js"></script>
+    <!-- SheetJS (Excel Export) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <!-- html2pdf.js (Folio PDF Export) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        
+        /* Pengaturan Print & Preview Folio (33cm x 21cm, Margin 1cm) */
+        @media print {
+            @page {
+                size: 210mm 330mm; /* Folio / F4 Portrait */
+                margin: 10mm;      /* Margin 1 cm */
+            }
+            body * {
+                visibility: hidden;
+            }
+            #print-area, #print-area * {
+                visibility: visible;
+            }
+            #print-area {
+                position: absolute;
+                left: 0;
+                top: 0;
+                width: 100%;
+                padding: 0 !important;
+                margin: 0 !important;
+                box-shadow: none !important;
+            }
+            .no-print {
+                display: none !important;
+            }
+        }
+
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+
+    <!-- Notifikasi Toast (Pengganti alert) -->
+    <div id="toast-container" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"></div>
+
+    <!-- Modal Konfirmasi Custom (Pengganti confirm) -->
+    <div id="confirm-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-xl max-w-md w-full p-6 transform transition-all">
+            <div class="flex items-center gap-3 text-amber-600 mb-3">
+                <i data-lucide="alert-triangle" class="w-6 h-6"></i>
+                <h3 class="text-lg font-bold text-slate-900" id="confirm-title">Konfirmasi</h3>
+            </div>
+            <p class="text-slate-600 text-sm mb-6" id="confirm-message">Apakah Anda yakin?</p>
+            <div class="flex justify-end gap-3">
+                <button id="confirm-cancel" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 transition">Batal</button>
+                <button id="confirm-ok" class="px-4 py-2 rounded-xl text-sm font-medium bg-rose-600 text-white hover:bg-rose-700 transition shadow-sm">Ya, Lanjutkan</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Header / Navbar -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm no-print">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="bg-indigo-600 text-white p-2 rounded-xl shadow-sm">
+                    <i data-lucide="calculator" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <h1 class="text-lg sm:text-xl font-bold text-slate-900 leading-tight">EduScore Pro</h1>
+                    <p class="text-xs text-slate-500 hidden sm:block">Pengolah & Pengoreksi Soal Otomatis (SQLite Engine)</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <span id="db-status" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+                    SQLite Aktif
+                </span>
+                <button onclick="exportSQLiteDB()" title="Unduh File Database .sqlite" class="p-2 text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl transition flex items-center gap-1.5 text-xs font-medium border border-slate-200">
+                    <i data-lucide="database" class="w-4 h-4"></i>
+                    <span class="hidden md:inline">Backup DB</span>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Container -->
+    <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+        <!-- BAGIAN 1: KONFIGURASI BOBOT & JUMLAH SOAL -->
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 no-print">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                <div>
+                    <h2 class="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                        <i data-lucide="sliders" class="w-5 h-5 text-indigo-600"></i>
+                        1. Pengaturan Jumlah Soal & Distribusi Bobot (Total 100%)
+                    </h2>
+                    <p class="text-xs text-slate-500 mt-0.5">Kelompok Objektif (PG Biasa + PG Kompleks + Menjodohkan) = 50% | Kelompok Subjektif (Isian Singkat + Uraian) = 50%. Klik tombol Edit & Simpan di tiap jenis soal.</p>
+                </div>
+                <div class="flex items-center gap-2">
+                    <button id="btn-toggle-edit-config" onclick="toggleConfigEdit()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition flex items-center gap-1.5">
+                        <i data-lucide="edit-3" class="w-4 h-4"></i>
+                        <span>Edit Semua</span>
+                    </button>
+                    <button id="btn-save-config" onclick="saveConfig()" class="hidden px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1.5 shadow-sm">
+                        <i data-lucide="check" class="w-4 h-4"></i>
+                        <span>Simpan Semua</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Grid Pengaturan Kategori Soal -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mt-5">
+                <!-- Kelompok A: Objektif (Total Bobot 50%) -->
+                <div class="bg-indigo-50/40 rounded-xl p-4 border border-indigo-100 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-xs font-bold uppercase tracking-wider text-indigo-700">Kelompok A: Pilihan Ganda & Jodoh</span>
+                            <div class="inline-flex items-center bg-white border border-indigo-200 rounded-lg px-2 py-0.5 shadow-2xs">
+                                <span class="text-[10px] text-slate-500 mr-1">Target:</span>
+                                <input type="number" id="target-bobot-a" value="50" min="0" max="100" step="1" disabled oninput="recalcConfigPreview()" class="w-10 text-xs font-bold text-indigo-700 bg-transparent text-center outline-none disabled:text-indigo-700">
+                                <span class="text-xs font-bold text-indigo-700">%</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" id="btn-edit-group-a" onclick="toggleGroupTargetEdit('a')" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition flex items-center gap-1">
+                                <i data-lucide="edit-2" class="w-3 h-3"></i> Edit Bobot
+                            </button>
+                            <button type="button" id="btn-save-group-a" onclick="saveGroupTarget('a')" class="hidden px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1 shadow-2xs">
+                                <i data-lucide="check" class="w-3 h-3"></i> Simpan
+                            </button>
+                            <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-600 text-white" id="badge-bobot-a">Terpakai: 50%</span>
+                        </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <!-- PG Biasa -->
+                        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between mb-1.5">
+                                    <label class="text-xs font-semibold text-slate-700">PG Biasa</label>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" id="btn-edit-cat-pg" onclick="toggleSingleCategoryEdit('pg')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition">Edit</button>
+                                        <button type="button" id="btn-save-cat-pg" onclick="saveSingleCategory('pg')" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition">Simpan</button>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Jml Soal</span>
+                                        <input type="number" id="cfg-pg-count" min="0" max="100" value="10" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-pg w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Bobot (%)</span>
+                                        <input type="number" id="cfg-pg-weight" min="0" max="100" step="0.5" value="20" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-pg w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="pt-1.5 mt-2 border-t border-slate-100 flex justify-between text-[11px]">
+                                <span class="text-slate-500">Poin/Soal:</span>
+                                <span class="font-bold text-indigo-600" id="prev-pg-pps">2.00</span>
+                            </div>
+                        </div>
+
+                        <!-- PG Kompleks -->
+                        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between mb-1.5">
+                                    <label class="text-xs font-semibold text-slate-700">PG Kompleks</label>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" id="btn-edit-cat-pgk" onclick="toggleSingleCategoryEdit('pgk')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition">Edit</button>
+                                        <button type="button" id="btn-save-cat-pgk" onclick="saveSingleCategory('pgk')" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition">Simpan</button>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Jml Soal</span>
+                                        <input type="number" id="cfg-pgk-count" min="0" max="100" value="5" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-pgk w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Bobot (%)</span>
+                                        <input type="number" id="cfg-pgk-weight" min="0" max="100" step="0.5" value="15" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-pgk w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="pt-1.5 mt-2 border-t border-slate-100 flex justify-between text-[11px]">
+                                <span class="text-slate-500">Poin/Soal:</span>
+                                <span class="font-bold text-indigo-600" id="prev-pgk-pps">3.00</span>
+                            </div>
+                        </div>
+
+                        <!-- Menjodohkan -->
+                        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between mb-1.5">
+                                    <label class="text-xs font-semibold text-slate-700">Menjodohkan</label>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" id="btn-edit-cat-mj" onclick="toggleSingleCategoryEdit('mj')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition">Edit</button>
+                                        <button type="button" id="btn-save-cat-mj" onclick="saveSingleCategory('mj')" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition">Simpan</button>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Jml Soal</span>
+                                        <input type="number" id="cfg-mj-count" min="0" max="100" value="5" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-mj w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Bobot (%)</span>
+                                        <input type="number" id="cfg-mj-weight" min="0" max="100" step="0.5" value="15" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-mj w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="pt-1.5 mt-2 border-t border-slate-100 flex justify-between text-[11px]">
+                                <span class="text-slate-500">Poin/Soal:</span>
+                                <span class="font-bold text-indigo-600" id="prev-mj-pps">3.00</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Kelompok B: Subjektif (Total Bobot 50%) -->
+                <div class="bg-emerald-50/40 rounded-xl p-4 border border-emerald-100 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-1.5">
+                            <span class="text-xs font-bold uppercase tracking-wider text-emerald-700">Kelompok B: Isian & Uraian</span>
+                            <div class="inline-flex items-center bg-white border border-emerald-200 rounded-lg px-2 py-0.5 shadow-2xs">
+                                <span class="text-[10px] text-slate-500 mr-1">Target:</span>
+                                <input type="number" id="target-bobot-b" value="50" min="0" max="100" step="1" disabled oninput="recalcConfigPreview()" class="w-10 text-xs font-bold text-emerald-700 bg-transparent text-center outline-none disabled:text-emerald-700">
+                                <span class="text-xs font-bold text-emerald-700">%</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" id="btn-edit-group-b" onclick="toggleGroupTargetEdit('b')" class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition flex items-center gap-1">
+                                <i data-lucide="edit-2" class="w-3 h-3"></i> Edit Bobot
+                            </button>
+                            <button type="button" id="btn-save-group-b" onclick="saveGroupTarget('b')" class="hidden px-2 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-1 shadow-2xs">
+                                <i data-lucide="check" class="w-3 h-3"></i> Simpan
+                            </button>
+                            <span class="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white" id="badge-bobot-b">Terpakai: 50%</span>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <!-- Isian Singkat -->
+                        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between mb-1.5">
+                                    <label class="text-xs font-semibold text-slate-700">Isian Singkat</label>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" id="btn-edit-cat-is" onclick="toggleSingleCategoryEdit('is')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition">Edit</button>
+                                        <button type="button" id="btn-save-cat-is" onclick="saveSingleCategory('is')" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition">Simpan</button>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Jml Soal</span>
+                                        <input type="number" id="cfg-is-count" min="0" max="100" value="5" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-is w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Bobot (%)</span>
+                                        <input type="number" id="cfg-is-weight" min="0" max="100" step="0.5" value="20" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-is w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="pt-1.5 mt-2 border-t border-slate-100 flex justify-between text-[11px]">
+                                <span class="text-slate-500">Poin/Soal:</span>
+                                <span class="font-bold text-emerald-600" id="prev-is-pps">4.00</span>
+                            </div>
+                        </div>
+
+                        <!-- Uraian -->
+                        <div class="bg-white p-3 rounded-xl border border-slate-200 shadow-xs flex flex-col justify-between">
+                            <div>
+                                <div class="flex items-center justify-between mb-1.5">
+                                    <label class="text-xs font-semibold text-slate-700">Uraian</label>
+                                    <div class="flex items-center gap-1">
+                                        <button type="button" id="btn-edit-cat-ur" onclick="toggleSingleCategoryEdit('ur')" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition">Edit</button>
+                                        <button type="button" id="btn-save-cat-ur" onclick="saveSingleCategory('ur')" class="hidden px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition">Simpan</button>
+                                    </div>
+                                </div>
+                                <div class="space-y-2">
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Jml Soal</span>
+                                        <input type="number" id="cfg-ur-count" min="0" max="100" value="5" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-ur w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                    <div>
+                                        <span class="text-[10px] text-slate-400 block">Bobot (%)</span>
+                                        <input type="number" id="cfg-ur-weight" min="0" max="100" step="0.5" value="30" disabled oninput="recalcConfigPreview()" class="cfg-input cfg-cat-ur w-full px-2.5 py-1.5 text-sm font-semibold border border-slate-200 rounded-lg bg-slate-50 disabled:text-slate-600">
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="pt-1.5 mt-2 border-t border-slate-100 flex justify-between text-[11px]">
+                                <span class="text-slate-500">Poin/Soal:</span>
+                                <span class="font-bold text-emerald-600" id="prev-ur-pps">6.00</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Bar Status Validasi Total Bobot 100% -->
+            <div class="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="flex items-center gap-4">
+                    <span class="text-slate-600">Total Soal: <strong id="total-soal-badge" class="text-slate-900">30 Soal</strong></span>
+                    <span class="text-slate-600">Total Bobot Maksimal: <strong id="total-bobot-badge" class="text-emerald-600 text-sm">100%</strong></span>
+                </div>
+                <div class="text-slate-500 italic">
+                    *Rumus Nilai Akhir: (Nilai Diperoleh × 100) ÷ Nilai Bobot Maksimal
+                </div>
+            </div>
+        </section>
+
+        <!-- BAGIAN 2: FORM INPUT KOREKSI SISWA -->
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6 no-print">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+                <div>
+                    <h2 class="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                        <i data-lucide="user-check" class="w-5 h-5 text-indigo-600"></i>
+                        2. Lembar Koreksi Jawaban Siswa
+                    </h2>
+                    <p class="text-xs text-slate-500 mt-0.5" id="form-mode-label">Mode: Tambah Data Siswa Baru</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button onclick="resetStudentForm()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 transition flex items-center gap-1.5">
+                        <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                        <span>Tambah Baru</span>
+                    </button>
+                    <button onclick="saveStudentRecord()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1.5 shadow-sm">
+                        <i data-lucide="save" class="w-4 h-4"></i>
+                        <span>Simpan ke SQLite</span>
+                    </button>
+                </div>
+            </div>
+
+            <input type="hidden" id="editing-student-id" value="">
+
+            <!-- Identitas Siswa -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-5">
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1.5">Nama Lengkap Siswa <span class="text-rose-500">*</span></label>
+                    <input type="text" id="inp-nama" placeholder="Contoh: Ahmad Fauzi" class="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1.5">Kelas <span class="text-rose-500">*</span></label>
+                    <input type="text" id="inp-kelas" placeholder="Contoh: XII IPA 1" class="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition">
+                </div>
+                <div>
+                    <label class="block text-xs font-semibold text-slate-700 mb-1.5">Mata Pelajaran <span class="text-rose-500">*</span></label>
+                    <input type="text" id="inp-mapel" placeholder="Contoh: Matematika Wajib" class="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition">
+                </div>
+            </div>
+
+            <!-- Panel Kunci Jawaban & Jawaban Siswa Pilihan Ganda (Auto-Generate Benar/Salah) -->
+            <div class="mt-5 p-4 bg-indigo-50/60 rounded-2xl border border-indigo-200 space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                        <h3 class="text-xs sm:text-sm font-bold text-indigo-950 flex items-center gap-1.5">
+                            <i data-lucide="key-round" class="w-4 h-4 text-indigo-600"></i>
+                            Koreksi Otomatis Pilihan Ganda (Kunci Jawaban vs Jawaban Siswa)
+                        </h3>
+                        <p class="text-[11px] text-slate-600">Masukkan huruf jawaban secara berurutan tanpa spasi (misal: <code class="bg-white px-1 rounded border border-indigo-200 font-mono text-indigo-700">ABCDEABCDE</code>) atau pisahkan dengan koma, lalu klik <strong>Generate Benar/Salah</strong>.</p>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button type="button" id="btn-edit-pg-key" onclick="togglePgKeyEdit()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition flex items-center gap-1">
+                            <i data-lucide="edit-2" class="w-3.5 h-3.5"></i> <span>Edit Kunci</span>
+                        </button>
+                        <button type="button" id="btn-save-pg-key" onclick="savePgKey()" class="hidden px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-1 shadow-xs">
+                            <i data-lucide="check" class="w-3.5 h-3.5"></i> <span>Simpan Kunci</span>
+                        </button>
+                        <button type="button" onclick="generatePgCorrection()" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 transition flex items-center gap-1.5 shadow-sm">
+                            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i> <span>Generate Benar/Salah</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                        <div class="flex justify-between items-center mb-1">
+                            <label class="text-xs font-semibold text-indigo-900">Kunci Jawaban PG Biasa (<span id="pg-key-target-len">10</span> Soal)</label>
+                            <span class="text-[11px] font-mono text-indigo-600" id="pg-key-count-info">0 / 10 karakter</span>
+                        </div>
+                        <input type="text" id="inp-pg-key" oninput="updatePgCharCounter()" placeholder="Contoh: ABCDEABCDE" class="w-full px-3.5 py-2 text-sm font-mono uppercase tracking-widest border border-indigo-300 rounded-xl bg-white focus:ring-2 focus:ring-indigo-500 outline-none disabled:bg-slate-100 disabled:text-slate-600">
+                    </div>
+                    <div>
+                        <div class="flex justify-between items-center mb-1">
+                            <label class="text-xs font-semibold text-slate-800">Jawaban Siswa PG Biasa (<span id="pg-ans-target-len">10</span> Soal)</label>
+                            <span class="text-[11px] font-mono text-slate-500" id="pg-ans-count-info">0 / 10 karakter</span>
+                        </div>
+                        <input type="text" id="inp-pg-student-ans" oninput="updatePgCharCounter()" placeholder="Contoh: ABDDEABCDA" class="w-full px-3.5 py-2 text-sm font-mono uppercase tracking-widest border border-slate-300 rounded-xl bg-white focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Keterangan Aturan Penilaian -->
+            <div class="mt-5 p-3.5 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div class="flex items-start gap-2">
+                    <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold shrink-0">PG / Kompleks / Jodoh</span>
+                    <span class="text-slate-600"><strong>Salah</strong> = 0 | <strong>Benar</strong> = 100% Poin</span>
+                </div>
+                <div class="flex items-start gap-2">
+                    <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold shrink-0">Isian Singkat</span>
+                    <span class="text-slate-600"><strong>Kosong</strong> = 0 | <strong>Salah</strong> = 1/4 | <strong>Kurang Benar</strong> = 3/4 | <strong>Benar</strong> = 100% Poin</span>
+                </div>
+                <div class="flex items-start gap-2">
+                    <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold shrink-0">Uraian</span>
+                    <span class="text-slate-600"><strong>Kosong</strong> = 0 | <strong>Salah</strong> = 1/2 | <strong>Kurang Benar</strong> = 3/4 | <strong>Benar</strong> = 100% Poin</span>
+                </div>
+            </div>
+
+            <!-- Daftar Nomor Soal Dinamis per Kategori -->
+            <div id="questions-container" class="mt-6 space-y-6">
+                <!-- Di-render otomatis oleh JavaScript -->
+            </div>
+
+            <!-- Ringkasan Nilai Real-Time Sebelum Simpan -->
+            <div class="mt-6 bg-slate-900 text-white rounded-2xl p-5 shadow-md">
+                <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-4 items-center">
+                    <div class="bg-slate-800/80 p-3 rounded-xl">
+                        <span class="text-[11px] text-slate-400 block">Skor PG Biasa</span>
+                        <span class="text-base font-bold text-indigo-300" id="live-score-pg">0.00</span>
+                    </div>
+                    <div class="bg-slate-800/80 p-3 rounded-xl">
+                        <span class="text-[11px] text-slate-400 block">Skor PG Kompleks</span>
+                        <span class="text-base font-bold text-indigo-300" id="live-score-pgk">0.00</span>
+                    </div>
+                    <div class="bg-slate-800/80 p-3 rounded-xl">
+                        <span class="text-[11px] text-slate-400 block">Skor Menjodohkan</span>
+                        <span class="text-base font-bold text-indigo-300" id="live-score-mj">0.00</span>
+                    </div>
+                    <div class="bg-slate-800/80 p-3 rounded-xl">
+                        <span class="text-[11px] text-slate-400 block">Skor Isian Singkat</span>
+                        <span class="text-base font-bold text-emerald-300" id="live-score-is">0.00</span>
+                    </div>
+                    <div class="bg-slate-800/80 p-3 rounded-xl">
+                        <span class="text-[11px] text-slate-400 block">Skor Uraian</span>
+                        <span class="text-base font-bold text-emerald-300" id="live-score-ur">0.00</span>
+                    </div>
+                    <div class="bg-indigo-950 border border-indigo-700/50 p-3 rounded-xl">
+                        <span class="text-[11px] text-indigo-300 block">Total Poin (Desimal)</span>
+                        <span class="text-lg font-bold text-white" id="live-total-decimal">0.00</span>
+                    </div>
+                    <div class="bg-emerald-600 p-3 rounded-xl col-span-2 sm:col-span-1 text-center shadow-inner">
+                        <span class="text-[11px] text-emerald-100 font-medium block">NILAI AKHIR (BULAT)</span>
+                        <span class="text-2xl font-extrabold text-white" id="live-final-rounded">0</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- BAGIAN 3: TABEL HASIL DATABASE SQLITE & EKSPOR -->
+        <section class="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-6">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100 no-print">
+                <div>
+                    <h2 class="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2">
+                        <i data-lucide="table" class="w-5 h-5 text-indigo-600"></i>
+                        3. Rekapitulasi Nilai Siswa (Database SQLite)
+                    </h2>
+                    <p class="text-xs text-slate-500 mt-0.5">Kelola data tersimpan, cetak format Folio (33 x 21 cm, Margin 1 cm), atau unduh Excel & PDF.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                    <button onclick="openPrintPreview()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-white hover:bg-slate-900 transition flex items-center gap-1.5 shadow-sm">
+                        <i data-lucide="printer" class="w-4 h-4"></i>
+                        <span>Print Preview (Folio)</span>
+                    </button>
+                    <button onclick="downloadFolioPDF()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-rose-600 text-white hover:bg-rose-700 transition flex items-center gap-1.5 shadow-sm">
+                        <i data-lucide="file-text" class="w-4 h-4"></i>
+                        <span>Download PDF Folio</span>
+                    </button>
+                    <button onclick="exportToExcel()" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition flex items-center gap-1.5 shadow-sm">
+                        <i data-lucide="file-spreadsheet" class="w-4 h-4"></i>
+                        <span>Download Excel</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Filter Pencarian -->
+            <div class="mt-4 flex flex-col sm:flex-row gap-3 no-print">
+                <div class="relative flex-1">
+                    <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-3"></i>
+                    <input type="text" id="search-input" onkeyup="renderTable()" placeholder="Cari nama siswa, kelas, atau mata pelajaran..." class="w-full pl-10 pr-4 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none">
+                </div>
+                <button onclick="confirmClearAllData()" class="px-3.5 py-2 rounded-xl text-xs font-medium text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition flex items-center justify-center gap-1.5">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                    <span>Kosongkan Database</span>
+                </button>
+            </div>
+
+            <!-- Area Tabel (Juga digunakan sebagai sumber Print / PDF) -->
+            <div id="print-area" class="mt-5">
+                <!-- Kop Laporan Khusus Saat Print / PDF -->
+                <div id="print-header" class="hidden mb-4 pb-3 border-b-2 border-slate-800 text-center">
+                    <h2 class="text-lg font-bold uppercase tracking-wide text-slate-900">DAFTAR NILAI HASIL KOREKSI UJIAN</h2>
+                    <p class="text-xs text-slate-600 mt-1" id="print-subtitle">Rekapitulasi Penilaian Objektif & Subjektif (Skala 100)</p>
+                </div>
+
+                <div class="overflow-x-auto rounded-xl border border-slate-200">
+                    <table class="w-full text-left border-collapse text-xs sm:text-sm" id="rekap-table">
+                        <thead>
+                            <tr class="bg-slate-100 text-slate-700 border-b border-slate-200 font-semibold">
+                                <th class="py-3 px-3 text-center w-10">No</th>
+                                <th class="py-3 px-3">Nama Siswa</th>
+                                <th class="py-3 px-3">Kelas</th>
+                                <th class="py-3 px-3">Mata Pelajaran</th>
+                                <th class="py-3 px-2 text-center bg-indigo-50/60">PG</th>
+                                <th class="py-3 px-2 text-center bg-indigo-50/60">PGK</th>
+                                <th class="py-3 px-2 text-center bg-indigo-50/60">Jodoh</th>
+                                <th class="py-3 px-2 text-center bg-emerald-50/60">Isian</th>
+                                <th class="py-3 px-2 text-center bg-emerald-50/60">Uraian</th>
+                                <th class="py-3 px-3 text-center font-bold text-slate-900 bg-slate-200/60">Desimal</th>
+                                <th class="py-3 px-3 text-center font-bold text-indigo-700 bg-indigo-100/70">Nilai Bulat</th>
+                                <th class="py-3 px-3 text-center no-print">Aksi</th>
+                            </tr>
+                        </thead>
+                        <tbody id="table-body" class="divide-y divide-slate-200 bg-white">
+                            <!-- Diisi dari SQLite -->
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Footer Tanda Tangan Saat Print / PDF -->
+                <div id="print-footer" class="hidden mt-8 grid grid-cols-2 text-xs text-slate-700">
+                    <div></div>
+                    <div class="text-center">
+                        <p id="print-date">Surabaya, ......................... 2026</p>
+                        <p class="mt-1">Guru Mata Pelajaran,</p>
+                        <div class="h-16"></div>
+                        <p class="font-bold underline">( ................................................ )</p>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- MODAL PRINT PREVIEW FOLIO (33cm x 21cm, Margin 1cm) -->
+    <div id="preview-modal" class="fixed inset-0 bg-slate-900/75 backdrop-blur-xs z-50 hidden flex-col">
+        <div class="bg-slate-900 text-white px-6 py-3 flex items-center justify-between border-b border-slate-700">
+            <div class="flex items-center gap-3">
+                <i data-lucide="file-check" class="w-5 h-5 text-emerald-400"></i>
+                <div>
+                    <h3 class="text-sm font-bold">Pratinjau Cetak Folio (F4: 21 cm × 33 cm | Margin 1 cm)</h3>
+                    <p class="text-[11px] text-slate-400">Tampilan presisi sebelum dicetak atau diunduh ke PDF</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-2">
+                <button onclick="triggerBrowserPrint()" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white transition flex items-center gap-1.5">
+                    <i data-lucide="printer" class="w-4 h-4"></i> Cetak Sekarang
+                </button>
+                <button onclick="downloadFolioPDF()" class="px-4 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white transition flex items-center gap-1.5">
+                    <i data-lucide="download" class="w-4 h-4"></i> Simpan PDF
+                </button>
+                <button onclick="closePrintPreview()" class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+        </div>
+        <div class="flex-1 overflow-auto p-4 sm:p-8 flex justify-center bg-slate-800">
+            <!-- Kertas Folio Simulasi: Lebar 210mm, Tinggi min 330mm, Padding 10mm (1cm) -->
+            <div id="folio-paper-preview" class="bg-white text-slate-900 shadow-2xl mx-auto" style="width: 210mm; min-height: 330mm; padding: 10mm; box-sizing: border-box;">
+                <!-- Konten akan disalin secara dinamis dari #print-area -->
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // =========================================================================
+        // 1. STATE & KONFIGURASI GLOBAL
+        // =========================================================================
+        let db = null; // Instance SQLite dari SQL.js
+        let isConfigEditing = false;
+
+        // Konfigurasi default soal (PG + PGK + Menjodohkan = 50%, Isian + Uraian = 50%)
+        let config = {
+            targetA: 50,
+            targetB: 50,
+            pgKey: '',
+            pg:  { label: 'Pilihan Ganda Biasa', count: 10, weight: 20, group: 'A' },
+            pgk: { label: 'Pilihan Ganda Kompleks', count: 5, weight: 15, group: 'A' },
+            mj:  { label: 'Menjodohkan', count: 5, weight: 15, group: 'A' },
+            is:  { label: 'Isian Singkat', count: 5, weight: 20, group: 'B' },
+            ur:  { label: 'Uraian', count: 5, weight: 30, group: 'B' }
+        };
+
+        // Menyimpan status jawaban per nomor soal saat ini
+        // Struktur: { pg: ['benar', 'salah', ...], is: ['benar', 'kurang', 'salah', 'kosong', ...], customPoints: { 'pg-0': 2.5 } }
+        let currentAnswers = {
+            pg: [],
+            pgk: [],
+            mj: [],
+            is: [],
+            ur: []
+        };
+        let customMaxPoints = {}; // Untuk fitur tombol edit poin di masing-masing soal
+        let currentPgStudentAns = ''; // Menyimpan string jawaban siswa PG saat ini
+
+        // =========================================================================
+        // 2. INISIALISASI SQLITE (SQL.JS) & PERSISTENSI LOCALSTORAGE
+        // =========================================================================
+        async function initSQLite() {
+            try {
+                const SQL = await initSqlJs({
+                    locateFile: file => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.8.0/${file}`
+                });
+
+                // Cek apakah ada database tersimpan di localStorage
+                const savedDbBase64 = localStorage.getItem('eduscore_sqlite_db');
+                if (savedDbBase64) {
+                    const binaryString = window.atob(savedDbBase64);
+                    const len = binaryString.length;
+                    const bytes = new Uint8Array(len);
+                    for (let i = 0; i < len; i++) {
+                        bytes[i] = binaryString.charCodeAt(i);
+                    }
+                    db = new SQL.Database(bytes);
+                } else {
+                    db = new SQL.Database();
+                }
+
+                // Buat tabel jika belum ada
+                db.run(`
+                    CREATE TABLE IF NOT EXISTS config_store (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        config_json TEXT
+                    );
+                `);
+
+                db.run(`
+                    CREATE TABLE IF NOT EXISTS nilai_siswa (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        nama TEXT NOT NULL,
+                        kelas TEXT NOT NULL,
+                        mapel TEXT NOT NULL,
+                        skor_pg REAL,
+                        skor_pgk REAL,
+                        skor_mj REAL,
+                        skor_is REAL,
+                        skor_ur REAL,
+                        total_desimal REAL,
+                        nilai_bulat INTEGER,
+                        detail_jawaban TEXT,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    );
+                `);
+
+                // Muat konfigurasi dari DB jika ada
+                const cfgRes = db.exec("SELECT config_json FROM config_store WHERE id = 1");
+                if (cfgRes.length > 0 && cfgRes[0].values.length > 0) {
+                    config = JSON.parse(cfgRes[0].values[0][0]);
+                } else {
+                    persistConfigToDB();
+                }
+
+                syncConfigInputs();
+                initAnswerArrays();
+                renderQuestionsForm();
+                renderTable();
+                showToast('Database SQLite siap digunakan.', 'success');
+            } catch (err) {
+                console.error("Gagal memuat SQLite:", err);
+                showToast('Gagal menginisialisasi SQLite: ' + err.message, 'error');
+            }
+        }
+
+        // Simpan state database SQLite ke LocalStorage agar permanen saat refresh
+        function saveDBToStorage() {
+            if (!db) return;
+            const data = db.export();
+            let binary = '';
+            const bytes = new Uint8Array(data);
+            for (let i = 0; i < bytes.byteLength; i++) {
+                binary += String.fromCharCode(bytes[i]);
+            }
+            localStorage.setItem('eduscore_sqlite_db', window.btoa(binary));
+        }
+
+        function persistConfigToDB() {
+            if (!db) return;
+            const jsonStr = JSON.stringify(config);
+            db.run("INSERT OR REPLACE INTO config_store (id, config_json) VALUES (1, ?)", [jsonStr]);
+            saveDBToStorage();
+        }
+
+        // Unduh file fisik .sqlite
+        function exportSQLiteDB() {
+            if (!db) return;
+            const data = db.export();
+            const blob = new Blob([data], { type: 'application/x-sqlite3' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `database_nilai_ujian_${new Date().toISOString().slice(0,10)}.sqlite`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('File database .sqlite berhasil diunduh.', 'success');
+        }
+
+        // =========================================================================
+        // 3. MANAJEMEN KONFIGURASI BOBOT & JUMLAH SOAL
+        // =========================================================================
+        function syncConfigInputs() {
+            document.getElementById('target-bobot-a').value = config.targetA ?? 50;
+            document.getElementById('target-bobot-b').value = config.targetB ?? 50;
+            const keyInput = document.getElementById('inp-pg-key');
+            if (keyInput) {
+                keyInput.value = config.pgKey || '';
+                keyInput.disabled = Boolean(config.pgKey);
+                const btnEdit = document.getElementById('btn-edit-pg-key');
+                const btnSave = document.getElementById('btn-save-pg-key');
+                if (config.pgKey) {
+                    btnEdit.classList.remove('hidden');
+                    btnSave.classList.add('hidden');
+                } else {
+                    btnEdit.classList.add('hidden');
+                    btnSave.classList.remove('hidden');
+                }
+            }
+            ['pg', 'pgk', 'mj', 'is', 'ur'].forEach(key => {
+                document.getElementById(`cfg-${key}-count`).value = config[key].count;
+                document.getElementById(`cfg-${key}-weight`).value = config[key].weight;
+            });
+            updatePgCharCounter();
+            recalcConfigPreview();
+        }
+
+        // Parsing string jawaban PG (mendukung "ABCDE" maupun "A, B, C, D, E")
+        function parseAnswerSequence(rawStr) {
+            if (!rawStr) return [];
+            const cleaned = rawStr.toUpperCase().trim();
+            if (cleaned.includes(',')) {
+                return cleaned.split(',').map(s => s.trim()).filter(Boolean);
+            }
+            return cleaned.replace(/[^A-Z0-9-]/g, '').split('');
+        }
+
+        function updatePgCharCounter() {
+            const totalPg = config.pg.count || 0;
+            const keyArr = parseAnswerSequence(document.getElementById('inp-pg-key')?.value || '');
+            const ansArr = parseAnswerSequence(document.getElementById('inp-pg-student-ans')?.value || '');
+
+            const elTargetKey = document.getElementById('pg-key-target-len');
+            const elTargetAns = document.getElementById('pg-ans-target-len');
+            const elInfoKey = document.getElementById('pg-key-count-info');
+            const elInfoAns = document.getElementById('pg-ans-count-info');
+
+            if (elTargetKey) elTargetKey.textContent = totalPg;
+            if (elTargetAns) elTargetAns.textContent = totalPg;
+            if (elInfoKey) elInfoKey.textContent = `${keyArr.length} / ${totalPg} soal`;
+            if (elInfoAns) elInfoAns.textContent = `${ansArr.length} / ${totalPg} soal`;
+        }
+
+        function togglePgKeyEdit() {
+            const inp = document.getElementById('inp-pg-key');
+            const btnEdit = document.getElementById('btn-edit-pg-key');
+            const btnSave = document.getElementById('btn-save-pg-key');
+            inp.disabled = false;
+            inp.focus();
+            btnEdit.classList.add('hidden');
+            btnSave.classList.remove('hidden');
+        }
+
+        function savePgKey() {
+            const rawVal = document.getElementById('inp-pg-key').value.trim().toUpperCase();
+            config.pgKey = rawVal;
+            persistConfigToDB();
+            const inp = document.getElementById('inp-pg-key');
+            inp.value = rawVal;
+            inp.disabled = true;
+            document.getElementById('btn-edit-pg-key').classList.remove('hidden');
+            document.getElementById('btn-save-pg-key').classList.add('hidden');
+            updatePgCharCounter();
+            showToast('Kunci jawaban Pilihan Ganda berhasil disimpan!', 'success');
+        }
+
+        // Generate status Benar / Salah otomatis dengan mencocokkan Kunci Jawaban & Jawaban Siswa
+        function generatePgCorrection() {
+            const totalPg = config.pg.count;
+            if (totalPg <= 0) {
+                showToast('Jumlah soal Pilihan Ganda Biasa adalah 0.', 'error');
+                return;
+            }
+
+            const keyArr = parseAnswerSequence(document.getElementById('inp-pg-key').value);
+            const ansArr = parseAnswerSequence(document.getElementById('inp-pg-student-ans').value);
+
+            if (keyArr.length === 0) {
+                showToast('Harap isi Kunci Jawaban Pilihan Ganda terlebih dahulu!', 'error');
+                return;
+            }
+            if (ansArr.length === 0) {
+                showToast('Harap isi Jawaban Siswa Pilihan Ganda terlebih dahulu!', 'error');
+                return;
+            }
+
+            // Simpan kunci jawaban ke config secara otomatis jika belum terkunci
+            if (!document.getElementById('inp-pg-key').disabled) {
+                savePgKey();
+            }
+            currentPgStudentAns = document.getElementById('inp-pg-student-ans').value.trim().toUpperCase();
+
+            let benarCount = 0;
+            let salahCount = 0;
+
+            for (let i = 0; i < totalPg; i++) {
+                const k = keyArr[i] || '';
+                const a = ansArr[i] || '';
+                if (k !== '' && a !== '' && k === a) {
+                    currentAnswers.pg[i] = 'benar';
+                    benarCount++;
+                } else {
+                    currentAnswers.pg[i] = 'salah';
+                    salahCount++;
+                }
+            }
+
+            renderQuestionsForm();
+            showToast(`Generate selesai: ${benarCount} Benar, ${salahCount} Salah (dari ${totalPg} soal PG).`, 'success');
+        }
+
+        // Toggle edit & simpan untuk Target Bobot Kelompok A (50%) & Kelompok B (50%)
+        function toggleGroupTargetEdit(groupKey) {
+            const inp = document.getElementById(`target-bobot-${groupKey}`);
+            const btnEdit = document.getElementById(`btn-edit-group-${groupKey}`);
+            const btnSave = document.getElementById(`btn-save-group-${groupKey}`);
+            const isDisabled = inp.disabled;
+
+            inp.disabled = !isDisabled;
+            if (isDisabled) {
+                inp.parentElement.classList.add('ring-2', groupKey === 'a' ? 'ring-indigo-400' : 'ring-emerald-400');
+                inp.focus();
+                inp.select();
+                btnEdit.innerHTML = `<i data-lucide="x" class="w-3 h-3"></i> Batal`;
+                btnSave.classList.remove('hidden');
+            } else {
+                inp.value = groupKey === 'a' ? (config.targetA ?? 50) : (config.targetB ?? 50);
+                inp.parentElement.classList.remove('ring-2', 'ring-indigo-400', 'ring-emerald-400');
+                btnEdit.innerHTML = `<i data-lucide="edit-2" class="w-3 h-3"></i> Edit Bobot`;
+                btnSave.classList.add('hidden');
+            }
+            lucide.createIcons();
+        }
+
+        function saveGroupTarget(groupKey) {
+            const val = Math.max(0, Math.min(100, parseFloat(document.getElementById(`target-bobot-${groupKey}`).value) || 0));
+            const otherKey = groupKey === 'a' ? 'b' : 'a';
+            const otherVal = 100 - val;
+
+            if (groupKey === 'a') {
+                config.targetA = val;
+                config.targetB = otherVal;
+            } else {
+                config.targetB = val;
+                config.targetA = otherVal;
+            }
+
+            // Proporsikan ulang bobot sub-kategori di masing-masing kelompok agar sesuai target baru
+            const keysA = ['pg', 'pgk', 'mj'];
+            const sumA = keysA.reduce((acc, k) => acc + config[k].weight, 0);
+            if (sumA > 0) {
+                keysA.forEach(k => config[k].weight = parseFloat(((config[k].weight / sumA) * config.targetA).toFixed(2)));
+            } else {
+                config.pg.weight = config.targetA;
+            }
+
+            const keysB = ['is', 'ur'];
+            const sumB = keysB.reduce((acc, k) => acc + config[k].weight, 0);
+            if (sumB > 0) {
+                keysB.forEach(k => config[k].weight = parseFloat(((config[k].weight / sumB) * config.targetB).toFixed(2)));
+            } else {
+                config.is.weight = parseFloat((config.targetB / 2).toFixed(2));
+                config.ur.weight = parseFloat((config.targetB / 2).toFixed(2));
+            }
+
+            customMaxPoints = {};
+            persistConfigToDB();
+            toggleGroupTargetEdit(groupKey);
+            syncConfigInputs();
+            initAnswerArrays();
+            renderQuestionsForm();
+            showToast(`Target bobot Kelompok ${groupKey.toUpperCase()} (${val}%) & Kelompok ${otherKey.toUpperCase()} (${otherVal}%) berhasil disimpan!`, 'success');
+        }
+
+        function toggleConfigEdit() {
+            isConfigEditing = !isConfigEditing;
+            const inputs = document.querySelectorAll('.cfg-input');
+            const btnEdit = document.getElementById('btn-toggle-edit-config');
+            const btnSave = document.getElementById('btn-save-config');
+
+            inputs.forEach(inp => {
+                inp.disabled = !isConfigEditing;
+                if (isConfigEditing) {
+                    inp.classList.remove('bg-slate-50');
+                    inp.classList.add('bg-white', 'border-indigo-300', 'ring-1', 'ring-indigo-200');
+                } else {
+                    inp.classList.add('bg-slate-50');
+                    inp.classList.remove('bg-white', 'border-indigo-300', 'ring-1', 'ring-indigo-200');
+                }
+            });
+
+            if (isConfigEditing) {
+                btnEdit.innerHTML = `<i data-lucide="x" class="w-4 h-4"></i><span>Batal</span>`;
+                btnSave.classList.remove('hidden');
+            } else {
+                syncConfigInputs(); // Kembalikan nilai jika batal
+                btnEdit.innerHTML = `<i data-lucide="edit-3" class="w-4 h-4"></i><span>Edit Semua</span>`;
+                btnSave.classList.add('hidden');
+            }
+            lucide.createIcons();
+        }
+
+        // Toggle edit & simpan per jenis soal (PG, PGK, Menjodohkan, Isian, Uraian)
+        function toggleSingleCategoryEdit(catKey) {
+            const inputs = document.querySelectorAll(`.cfg-cat-${catKey}`);
+            const btnEdit = document.getElementById(`btn-edit-cat-${catKey}`);
+            const btnSave = document.getElementById(`btn-save-cat-${catKey}`);
+            const isCurrentlyDisabled = inputs[0].disabled;
+
+            inputs.forEach(inp => {
+                inp.disabled = !isCurrentlyDisabled;
+                if (isCurrentlyDisabled) {
+                    inp.classList.remove('bg-slate-50');
+                    inp.classList.add('bg-white', 'border-indigo-400', 'ring-1', 'ring-indigo-200');
+                } else {
+                    inp.classList.add('bg-slate-50');
+                    inp.classList.remove('bg-white', 'border-indigo-400', 'ring-1', 'ring-indigo-200');
+                }
+            });
+
+            if (isCurrentlyDisabled) {
+                btnEdit.textContent = 'Batal';
+                btnSave.classList.remove('hidden');
+            } else {
+                syncConfigInputs();
+                btnEdit.textContent = 'Edit';
+                btnSave.classList.add('hidden');
+            }
+        }
+
+        function saveSingleCategory(catKey) {
+            const count = Math.max(0, parseInt(document.getElementById(`cfg-${catKey}-count`).value) || 0);
+            const weight = Math.max(0, parseFloat(document.getElementById(`cfg-${catKey}-weight`).value) || 0);
+
+            config[catKey].count = count;
+            config[catKey].weight = weight;
+
+            // Hapus custom point pada kategori ini agar mengikuti pembagian poin soal terbaru
+            Object.keys(customMaxPoints).forEach(k => {
+                if (k.startsWith(`${catKey}-`)) delete customMaxPoints[k];
+            });
+
+            persistConfigToDB();
+            toggleSingleCategoryEdit(catKey);
+            initAnswerArrays();
+            renderQuestionsForm();
+
+            const totalAll = ['pg', 'pgk', 'mj', 'is', 'ur'].reduce((acc, k) => acc + config[k].weight, 0);
+            if (Math.abs(totalAll - 100) > 0.01) {
+                showToast(`${config[catKey].label} disimpan! Catatan: Total bobot keseluruhan saat ini ${totalAll}% (pastikan total 100%).`, 'info');
+            } else {
+                showToast(`Bobot & jumlah soal ${config[catKey].label} berhasil disimpan!`, 'success');
+            }
+        }
+
+        function recalcConfigPreview() {
+            const keys = ['pg', 'pgk', 'mj', 'is', 'ur'];
+            let totalWeightA = 0;
+            let totalWeightB = 0;
+            let totalSoal = 0;
+
+            keys.forEach(k => {
+                const count = parseInt(document.getElementById(`cfg-${k}-count`).value) || 0;
+                const weight = parseFloat(document.getElementById(`cfg-${k}-weight`).value) || 0;
+                const pps = count > 0 ? (weight / count) : 0;
+
+                document.getElementById(`prev-${k}-pps`).textContent = pps.toFixed(2);
+                totalSoal += count;
+
+                if (['pg', 'pgk', 'mj'].includes(k)) totalWeightA += weight;
+                else totalWeightB += weight;
+            });
+
+            const totalAll = totalWeightA + totalWeightB;
+            const targetA = parseFloat(document.getElementById('target-bobot-a')?.value) || 50;
+            const targetB = parseFloat(document.getElementById('target-bobot-b')?.value) || 50;
+
+            const badgeA = document.getElementById('badge-bobot-a');
+            badgeA.textContent = `Terpakai: ${totalWeightA}%`;
+            badgeA.className = Math.abs(totalWeightA - targetA) < 0.05
+                ? 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-indigo-600 text-white'
+                : 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white';
+
+            const badgeB = document.getElementById('badge-bobot-b');
+            badgeB.textContent = `Terpakai: ${totalWeightB}%`;
+            badgeB.className = Math.abs(totalWeightB - targetB) < 0.05
+                ? 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-600 text-white'
+                : 'px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-500 text-white';
+
+            document.getElementById('total-soal-badge').textContent = `${totalSoal} Soal`;
+
+            const totalBadge = document.getElementById('total-bobot-badge');
+            totalBadge.textContent = `${totalAll}%`;
+            if (Math.abs(totalAll - 100) < 0.01) {
+                totalBadge.className = 'text-emerald-600 font-bold text-sm';
+            } else {
+                totalBadge.className = 'text-rose-600 font-bold text-sm';
+            }
+        }
+
+        function saveConfig() {
+            const keys = ['pg', 'pgk', 'mj', 'is', 'ur'];
+            let totalWeight = 0;
+            const newConfig = JSON.parse(JSON.stringify(config));
+
+            keys.forEach(k => {
+                const count = Math.max(0, parseInt(document.getElementById(`cfg-${k}-count`).value) || 0);
+                const weight = Math.max(0, parseFloat(document.getElementById(`cfg-${k}-weight`).value) || 0);
+                newConfig[k].count = count;
+                newConfig[k].weight = weight;
+                totalWeight += weight;
+            });
+
+            if (Math.abs(totalWeight - 100) > 0.01) {
+                showToast(`Total bobot harus tepat 100%! Saat ini: ${totalWeight}%`, 'error');
+                return;
+            }
+
+            config = newConfig;
+            customMaxPoints = {}; // Reset custom poin per soal karena konfigurasi berubah
+            persistConfigToDB();
+            toggleConfigEdit();
+            initAnswerArrays();
+            renderQuestionsForm();
+            showToast('Konfigurasi soal & bobot berhasil diterapkan!', 'success');
+        }
+
+        // =========================================================================
+        // 4. LOGIKA LEMBAR KOREKSI & PERHITUNGAN SKOR
+        // =========================================================================
+        function initAnswerArrays() {
+            ['pg', 'pgk', 'mj'].forEach(k => {
+                currentAnswers[k] = Array(config[k].count).fill('salah');
+            });
+            ['is', 'ur'].forEach(k => {
+                currentAnswers[k] = Array(config[k].count).fill('kosong');
+            });
+        }
+
+        // Mendapatkan poin maksimal untuk soal tertentu (default = bobot / jumlah soal, atau hasil edit manual)
+        function getQuestionMaxPoint(catKey, index) {
+            const customKey = `${catKey}-${index}`;
+            if (customMaxPoints[customKey] !== undefined) {
+                return parseFloat(customMaxPoints[customKey]);
+            }
+            const cat = config[catKey];
+            return cat.count > 0 ? (cat.weight / cat.count) : 0;
+        }
+
+        // Menghitung poin diperoleh berdasarkan kategori & status jawaban
+        function calculateEarnedPoint(catKey, status, maxPoint) {
+            if (['pg', 'pgk', 'mj'].includes(catKey)) {
+                // Pilihan Ganda, PG Kompleks, Menjodohkan: Salah = 0, Benar = Poin Penuh
+                return status === 'benar' ? maxPoint : 0;
+            } else if (catKey === 'is') {
+                // Isian Singkat: Kosong = 0, Salah = 1/4, Kurang Benar = 3/4, Benar = Poin Penuh
+                if (status === 'benar') return maxPoint;
+                if (status === 'kurang') return maxPoint * 0.75;
+                if (status === 'salah') return maxPoint * 0.25;
+                return 0; // kosong
+            } else if (catKey === 'ur') {
+                // Uraian: Kosong = 0, Salah = 1/2, Kurang Benar = 3/4, Benar = Poin Penuh
+                if (status === 'benar') return maxPoint;
+                if (status === 'kurang') return maxPoint * 0.75;
+                if (status === 'salah') return maxPoint * 0.50;
+                return 0; // kosong
+            }
+            return 0;
+        }
+
+        // Render kartu soal per kategori
+        function renderQuestionsForm() {
+            const container = document.getElementById('questions-container');
+            container.innerHTML = '';
+
+            const categories = [
+                { key: 'pg',  badgeColor: 'bg-indigo-100 text-indigo-800', borderColor: 'border-indigo-200' },
+                { key: 'pgk', badgeColor: 'bg-blue-100 text-blue-800',   borderColor: 'border-blue-200' },
+                { key: 'mj',  badgeColor: 'bg-violet-100 text-violet-800', borderColor: 'border-violet-200' },
+                { key: 'is',  badgeColor: 'bg-amber-100 text-amber-800',   borderColor: 'border-amber-200' },
+                { key: 'ur',  badgeColor: 'bg-emerald-100 text-emerald-800', borderColor: 'border-emerald-200' }
+            ];
+
+            let globalNomor = 1;
+
+            categories.forEach(catObj => {
+                const key = catObj.key;
+                const catData = config[key];
+                if (catData.count <= 0) return;
+
+                const sectionDiv = document.createElement('div');
+                sectionDiv.className = `rounded-2xl border ${catObj.borderColor} bg-white overflow-hidden shadow-2xs`;
+
+                // Header Kategori dengan tombol Set Semua Benar / Reset
+                const isObjective = ['pg', 'pgk', 'mj'].includes(key);
+                sectionDiv.innerHTML = `
+                    <div class="bg-slate-50 px-4 py-3 border-b ${catObj.borderColor} flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex items-center gap-2.5">
+                            <span class="px-2.5 py-1 rounded-lg text-xs font-bold ${catObj.badgeColor}">${catData.label}</span>
+                            <span class="text-xs text-slate-500 font-medium">(${catData.count} Soal • Bobot ${catData.weight}%)</span>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <button type="button" onclick="bulkSetStatus('${key}', 'benar')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition">
+                                ✓ Benar Semua
+                            </button>
+                            <button type="button" onclick="bulkSetStatus('${key}', '${isObjective ? 'salah' : 'kosong'}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 transition">
+                                Reset
+                            </button>
+                        </div>
+                    </div>
+                    <div class="p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3" id="grid-${key}">
+                    </div>
+                `;
+
+                container.appendChild(sectionDiv);
+                const grid = sectionDiv.querySelector(`#grid-${key}`);
+
+                for (let i = 0; i < catData.count; i++) {
+                    const nomorSoal = globalNomor++;
+                    const status = currentAnswers[key][i];
+                    const maxPoin = getQuestionMaxPoint(key, i);
+                    const earned = calculateEarnedPoint(key, status, maxPoin);
+
+                    const card = document.createElement('div');
+                    card.className = 'p-3 rounded-xl border border-slate-200 bg-slate-50/50 hover:bg-white transition flex flex-col justify-between gap-2.5';
+
+                    // Tombol pilihan jawaban sesuai tipe soal
+                    let controlsHTML = '';
+                    if (isObjective) {
+                        controlsHTML = `
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <button type="button" onclick="setAnswer('${key}', ${i}, 'benar')" 
+                                    class="py-1.5 px-2 rounded-lg text-xs font-semibold border transition flex items-center justify-center gap-1 ${status === 'benar' ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'}">
+                                    Benar
+                                </button>
+                                <button type="button" onclick="setAnswer('${key}', ${i}, 'salah')" 
+                                    class="py-1.5 px-2 rounded-lg text-xs font-semibold border transition flex items-center justify-center gap-1 ${status === 'salah' ? 'bg-rose-600 text-white border-rose-600 shadow-xs' : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'}">
+                                    Salah
+                                </button>
+                            </div>
+                        `;
+                    } else {
+                        // Isian Singkat & Uraian (4 opsi: Kosong, Salah, Kurang Benar, Benar)
+                        controlsHTML = `
+                            <div class="grid grid-cols-2 gap-1">
+                                <button type="button" onclick="setAnswer('${key}', ${i}, 'kosong')" 
+                                    class="py-1 px-1.5 rounded-md text-[11px] font-medium border transition ${status === 'kosong' ? 'bg-slate-700 text-white border-slate-700' : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'}">
+                                    Kosong (0)
+                                </button>
+                                <button type="button" onclick="setAnswer('${key}', ${i}, 'salah')" 
+                                    class="py-1 px-1.5 rounded-md text-[11px] font-medium border transition ${status === 'salah' ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-rose-50'}">
+                                    Salah (${key === 'is' ? '1/4' : '1/2'})
+                                </button>
+                                <button type="button" onclick="setAnswer('${key}', ${i}, 'kurang')" 
+                                    class="py-1 px-1.5 rounded-md text-[11px] font-medium border transition ${status === 'kurang' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-600 border-slate-200 hover:bg-amber-50'}">
+                                    Kurang (3/4)
+                                </button>
+                                <button type="button" onclick="setAnswer('${key}', ${i}, 'benar')" 
+                                    class="py-1 px-1.5 rounded-md text-[11px] font-medium border transition ${status === 'benar' ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-emerald-50'}">
+                                    Benar (100%)
+                                </button>
+                            </div>
+                        `;
+                    }
+
+                    card.innerHTML = `
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-bold text-slate-800">No. ${nomorSoal}</span>
+                            <div class="flex items-center gap-1" title="Klik ikon pensil untuk edit poin maksimal soal ini">
+                                <span class="text-[11px] text-slate-500">Maks:</span>
+                                <input type="number" step="0.1" min="0" id="pt-inp-${key}-${i}" value="${maxPoin.toFixed(2)}" disabled
+                                    onchange="updateCustomPoint('${key}', ${i}, this.value)"
+                                    class="w-12 text-right text-[11px] font-semibold bg-transparent border-b border-transparent focus:border-indigo-500 outline-none text-slate-700 disabled:text-slate-600">
+                                <button type="button" onclick="toggleSinglePointEdit('${key}', ${i})" class="p-1 text-slate-400 hover:text-indigo-600 rounded transition">
+                                    <i data-lucide="pencil" class="w-3 h-3"></i>
+                                </button>
+                            </div>
+                        </div>
+                        ${controlsHTML}
+                        <div class="flex items-center justify-between pt-1.5 border-t border-slate-200/70 text-[11px]">
+                            <span class="text-slate-500">Skor Diperoleh:</span>
+                            <span class="font-bold ${earned > 0 ? 'text-indigo-600' : 'text-slate-400'}">${earned.toFixed(2)}</span>
+                        </div>
+                    `;
+                    grid.appendChild(card);
+                }
+            });
+
+            lucide.createIcons();
+            recalculateLiveScores();
+        }
+
+        // Toggle edit poin di masing-masing nomor soal
+        function toggleSinglePointEdit(key, index) {
+            const inp = document.getElementById(`pt-inp-${key}-${index}`);
+            if (inp.disabled) {
+                inp.disabled = false;
+                inp.classList.remove('bg-transparent', 'border-transparent');
+                inp.classList.add('bg-white', 'border-indigo-400', 'px-1', 'rounded');
+                inp.focus();
+                inp.select();
+            } else {
+                inp.disabled = true;
+                inp.classList.add('bg-transparent', 'border-transparent');
+                inp.classList.remove('bg-white', 'border-indigo-400', 'px-1', 'rounded');
+            }
+        }
+
+        function updateCustomPoint(key, index, val) {
+            const num = Math.max(0, parseFloat(val) || 0);
+            customMaxPoints[`${key}-${index}`] = num;
+            renderQuestionsForm();
+            showToast(`Poin maksimal soal diperbarui menjadi ${num.toFixed(2)}`, 'info');
+        }
+
+        function setAnswer(key, index, status) {
+            currentAnswers[key][index] = status;
+            renderQuestionsForm();
+        }
+
+        function bulkSetStatus(key, status) {
+            currentAnswers[key] = currentAnswers[key].map(() => status);
+            renderQuestionsForm();
+        }
+
+        // Hitung total nilai secara real-time menggunakan rumus:
+        // Nilai Akhir = (Nilai Diperoleh * 100) / Nilai Bobot Maksimal
+        function recalculateLiveScores() {
+            const sums = { pg: 0, pgk: 0, mj: 0, is: 0, ur: 0 };
+            let totalEarned = 0;
+            let totalMaxWeight = 0;
+
+            ['pg', 'pgk', 'mj', 'is', 'ur'].forEach(key => {
+                const count = config[key].count;
+                for (let i = 0; i < count; i++) {
+                    const maxP = getQuestionMaxPoint(key, i);
+                    const earned = calculateEarnedPoint(key, currentAnswers[key][i], maxP);
+                    sums[key] += earned;
+                    totalEarned += earned;
+                    totalMaxWeight += maxP;
+                }
+            });
+
+            // Rumus: (nilai diperoleh x 100) : nilai bobot maksimal
+            const finalDecimal = totalMaxWeight > 0 ? ((totalEarned * 100) / totalMaxWeight) : 0;
+            // Konversi pecahan desimal ke angka biasa (pembulatan standar matematika)
+            const finalRounded = Math.round(finalDecimal);
+
+            document.getElementById('live-score-pg').textContent = sums.pg.toFixed(2);
+            document.getElementById('live-score-pgk').textContent = sums.pgk.toFixed(2);
+            document.getElementById('live-score-mj').textContent = sums.mj.toFixed(2);
+            document.getElementById('live-score-is').textContent = sums.is.toFixed(2);
+            document.getElementById('live-score-ur').textContent = sums.ur.toFixed(2);
+            document.getElementById('live-total-decimal').textContent = finalDecimal.toFixed(2);
+            document.getElementById('live-final-rounded').textContent = finalRounded;
+
+            return {
+                sums,
+                totalDecimal: parseFloat(finalDecimal.toFixed(2)),
+                nilaiBulat: finalRounded
+            };
+        }
+
+        // =========================================================================
+        // 5. CRUD DATABASE SQLITE (TAMBAH, EDIT, SIMPAN, HAPUS)
+        // =========================================================================
+        function saveStudentRecord() {
+            const nama = document.getElementById('inp-nama').value.trim();
+            const kelas = document.getElementById('inp-kelas').value.trim();
+            const mapel = document.getElementById('inp-mapel').value.trim();
+            const editingId = document.getElementById('editing-student-id').value;
+
+            if (!nama || !kelas || !mapel) {
+                showToast('Harap lengkapi Nama Siswa, Kelas, dan Mata Pelajaran!', 'error');
+                return;
+            }
+
+            const calc = recalculateLiveScores();
+            const detailPayload = JSON.stringify({
+                answers: currentAnswers,
+                customMaxPoints: customMaxPoints,
+                pgStudentAns: document.getElementById('inp-pg-student-ans')?.value.trim().toUpperCase() || ''
+            });
+
+            if (editingId) {
+                // Update data existing
+                db.run(`
+                    UPDATE nilai_siswa SET 
+                        nama = ?, kelas = ?, mapel = ?,
+                        skor_pg = ?, skor_pgk = ?, skor_mj = ?, skor_is = ?, skor_ur = ?,
+                        total_desimal = ?, nilai_bulat = ?, detail_jawaban = ?
+                    WHERE id = ?
+                `, [
+                    nama, kelas, mapel,
+                    parseFloat(calc.sums.pg.toFixed(2)),
+                    parseFloat(calc.sums.pgk.toFixed(2)),
+                    parseFloat(calc.sums.mj.toFixed(2)),
+                    parseFloat(calc.sums.is.toFixed(2)),
+                    parseFloat(calc.sums.ur.toFixed(2)),
+                    calc.totalDecimal,
+                    calc.nilaiBulat,
+                    detailPayload,
+                    editingId
+                ]);
+                showToast(`Data nilai ${nama} berhasil diperbarui!`, 'success');
+            } else {
+                // Insert data baru
+                db.run(`
+                    INSERT INTO nilai_siswa (
+                        nama, kelas, mapel, skor_pg, skor_pgk, skor_mj, skor_is, skor_ur, total_desimal, nilai_bulat, detail_jawaban
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                `, [
+                    nama, kelas, mapel,
+                    parseFloat(calc.sums.pg.toFixed(2)),
+                    parseFloat(calc.sums.pgk.toFixed(2)),
+                    parseFloat(calc.sums.mj.toFixed(2)),
+                    parseFloat(calc.sums.is.toFixed(2)),
+                    parseFloat(calc.sums.ur.toFixed(2)),
+                    calc.totalDecimal,
+                    calc.nilaiBulat,
+                    detailPayload
+                ]);
+                showToast(`Nilai ${nama} berhasil disimpan ke database SQLite!`, 'success');
+            }
+
+            saveDBToStorage();
+            resetStudentForm();
+            renderTable();
+        }
+
+        function resetStudentForm() {
+            document.getElementById('editing-student-id').value = '';
+            document.getElementById('inp-nama').value = '';
+            const pgAnsInp = document.getElementById('inp-pg-student-ans');
+            if (pgAnsInp) pgAnsInp.value = '';
+            currentPgStudentAns = '';
+            updatePgCharCounter();
+            // Biarkan kelas dan mapel tetap terisi untuk memudahkan input massal 1 kelas, atau user bisa ubah manual
+            document.getElementById('form-mode-label').textContent = 'Mode: Tambah Data Siswa Baru';
+            document.getElementById('form-mode-label').className = 'text-xs text-slate-500 mt-0.5';
+            customMaxPoints = {};
+            initAnswerArrays();
+            renderQuestionsForm();
+        }
+
+        function editStudentRecord(id) {
+            const res = db.exec("SELECT * FROM nilai_siswa WHERE id = ?", [id]);
+            if (res.length === 0 || res[0].values.length === 0) return;
+
+            const cols = res[0].columns;
+            const row = res[0].values[0];
+            const data = {};
+            cols.forEach((c, idx) => data[c] = row[idx]);
+
+            document.getElementById('editing-student-id').value = data.id;
+            document.getElementById('inp-nama').value = data.nama;
+            document.getElementById('inp-kelas').value = data.kelas;
+            document.getElementById('inp-mapel').value = data.mapel;
+
+            document.getElementById('form-mode-label').textContent = `Mode: Mengedit Data Siswa (${data.nama})`;
+            document.getElementById('form-mode-label').className = 'text-xs font-bold text-amber-600 mt-0.5';
+
+            if (data.detail_jawaban) {
+                try {
+                    const parsed = JSON.parse(data.detail_jawaban);
+                    if (parsed.answers) {
+                        ['pg', 'pgk', 'mj', 'is', 'ur'].forEach(k => {
+                            const savedArr = parsed.answers[k] || [];
+                            const defaultVal = ['pg', 'pgk', 'mj'].includes(k) ? 'salah' : 'kosong';
+                            currentAnswers[k] = Array.from({ length: config[k].count }, (_, i) => savedArr[i] || defaultVal);
+                        });
+                    }
+                    customMaxPoints = parsed.customMaxPoints || {};
+                    const pgAnsInp = document.getElementById('inp-pg-student-ans');
+                    if (pgAnsInp) {
+                        pgAnsInp.value = parsed.pgStudentAns || '';
+                        updatePgCharCounter();
+                    }
+                } catch (e) {
+                    initAnswerArrays();
+                }
+            }
+
+            renderQuestionsForm();
+            window.scrollTo({ top: document.getElementById('inp-nama').offsetTop - 100, behavior: 'smooth' });
+            showToast(`Memuat data ${data.nama} untuk diedit.`, 'info');
+        }
+
+        function deleteStudentRecord(id, nama) {
+            showConfirmModal(
+                'Hapus Data Siswa',
+                `Apakah Anda yakin ingin menghapus data nilai milik "${nama}" dari database SQLite?`,
+                () => {
+                    db.run("DELETE FROM nilai_siswa WHERE id = ?", [id]);
+                    saveDBToStorage();
+                    renderTable();
+                    showToast(`Data ${nama} telah dihapus.`, 'success');
+                }
+            );
+        }
+
+        function confirmClearAllData() {
+            showConfirmModal(
+                'Kosongkan Semua Data',
+                'Seluruh data nilai siswa di database SQLite akan dihapus permanen. Lanjutkan?',
+                () => {
+                    db.run("DELETE FROM nilai_siswa");
+                    saveDBToStorage();
+                    renderTable();
+                    showToast('Seluruh data nilai siswa berhasil dikosongkan.', 'success');
+                }
+            );
+        }
+
+        function renderTable() {
+            if (!db) return;
+            const tbody = document.getElementById('table-body');
+            const keyword = document.getElementById('search-input').value.trim().toLowerCase();
+
+            const res = db.exec("SELECT * FROM nilai_siswa ORDER BY id DESC");
+            tbody.innerHTML = '';
+
+            if (res.length === 0 || res[0].values.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="12" class="py-8 text-center text-slate-400 text-xs">
+                            Belum ada data nilai siswa tersimpan di database SQLite.
+                        </td>
+                    </tr>
+                `;
+                return;
+            }
+
+            const cols = res[0].columns;
+            const rows = res[0].values.map(r => {
+                const obj = {};
+                cols.forEach((c, i) => obj[c] = r[i]);
+                return obj;
+            }).filter(item => {
+                if (!keyword) return true;
+                return item.nama.toLowerCase().includes(keyword) ||
+                       item.kelas.toLowerCase().includes(keyword) ||
+                       item.mapel.toLowerCase().includes(keyword);
+            });
+
+            if (rows.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="12" class="py-6 text-center text-slate-400 text-xs">
+                            Tidak ditemukan data yang cocok dengan pencarian "${keyword}".
+                        </td>
+                    </tr>
+                `;
+                return;
+            }
+
+            rows.forEach((row, index) => {
+                const tr = document.createElement('tr');
+                tr.className = 'hover:bg-slate-50 transition';
+                tr.innerHTML = `
+                    <td class="py-2.5 px-3 text-center text-slate-500 font-medium">${index + 1}</td>
+                    <td class="py-2.5 px-3 font-semibold text-slate-900">${escapeHTML(row.nama)}</td>
+                    <td class="py-2.5 px-3 text-slate-600">${escapeHTML(row.kelas)}</td>
+                    <td class="py-2.5 px-3 text-slate-600">${escapeHTML(row.mapel)}</td>
+                    <td class="py-2.5 px-2 text-center text-slate-700 bg-indigo-50/30">${Number(row.skor_pg).toFixed(2)}</td>
+                    <td class="py-2.5 px-2 text-center text-slate-700 bg-indigo-50/30">${Number(row.skor_pgk).toFixed(2)}</td>
+                    <td class="py-2.5 px-2 text-center text-slate-700 bg-indigo-50/30">${Number(row.skor_mj).toFixed(2)}</td>
+                    <td class="py-2.5 px-2 text-center text-slate-700 bg-emerald-50/30">${Number(row.skor_is).toFixed(2)}</td>
+                    <td class="py-2.5 px-2 text-center text-slate-700 bg-emerald-50/30">${Number(row.skor_ur).toFixed(2)}</td>
+                    <td class="py-2.5 px-3 text-center font-bold text-slate-800 bg-slate-100/70">${Number(row.total_desimal).toFixed(2)}</td>
+                    <td class="py-2.5 px-3 text-center font-extrabold text-indigo-700 bg-indigo-50/80 text-sm">${row.nilai_bulat}</td>
+                    <td class="py-2.5 px-3 text-center no-print">
+                        <div class="inline-flex items-center gap-1">
+                            <button onclick="editStudentRecord(${row.id})" title="Edit Nilai" class="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition">
+                                <i data-lucide="edit" class="w-4 h-4"></i>
+                            </button>
+                            <button onclick="deleteStudentRecord(${row.id}, '${escapeHTML(row.nama)}')" title="Hapus" class="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition">
+                                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                            </button>
+                        </div>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            lucide.createIcons();
+        }
+
+        // =========================================================================
+        // 6. PRINT PREVIEW, DOWNLOAD PDF FOLIO (33x21cm, MARGIN 1cm) & EXCEL
+        // =========================================================================
+        function preparePrintContent() {
+            const printArea = document.getElementById('print-area').cloneNode(true);
+            // Tampilkan header & footer khusus cetak
+            const header = printArea.querySelector('#print-header');
+            const footer = printArea.querySelector('#print-footer');
+            if (header) header.classList.remove('hidden');
+            if (footer) {
+                footer.classList.remove('hidden');
+                const options = { day: 'numeric', month: 'long', year: 'numeric' };
+                footer.querySelector('#print-date').textContent = `Dicetak pada: ${new Date().toLocaleDateString('id-ID', options)}`;
+            }
+
+            // Hapus kolom aksi (no-print) dari kloningan
+            printArea.querySelectorAll('.no-print').forEach(el => el.remove());
+
+            // Perkecil padding tabel agar muat rapi di lebar Folio 21cm (margin 1cm = 19cm area cetak)
+            const table = printArea.querySelector('table');
+            if (table) {
+                table.classList.remove('text-xs', 'sm:text-sm');
+                table.classList.add('text-[10px]', 'w-full', 'border', 'border-slate-400');
+                table.querySelectorAll('th, td').forEach(cell => {
+                    cell.classList.add('border', 'border-slate-300', 'py-1.5', 'px-1.5');
+                });
+            }
+            return printArea;
+        }
+
+        function openPrintPreview() {
+            const previewContainer = document.getElementById('folio-paper-preview');
+            previewContainer.innerHTML = '';
+            previewContainer.appendChild(preparePrintContent());
+            document.getElementById('preview-modal').classList.remove('hidden');
+            document.getElementById('preview-modal').classList.add('flex');
+        }
+
+        function closePrintPreview() {
+            document.getElementById('preview-modal').classList.add('hidden');
+            document.getElementById('preview-modal').classList.remove('flex');
+        }
+
+        function triggerBrowserPrint() {
+            // Tampilkan sementara header/footer di DOM asli saat window.print() dipanggil
+            const header = document.getElementById('print-header');
+            const footer = document.getElementById('print-footer');
+            header.classList.remove('hidden');
+            footer.classList.remove('hidden');
+
+            window.print();
+
+            header.classList.add('hidden');
+            footer.classList.add('hidden');
+        }
+
+        // Download PDF ukuran Folio (330mm x 210mm) dengan Margin 10mm (1 cm)
+        function downloadFolioPDF() {
+            showToast('Menyiapkan dokumen PDF Folio (33 x 21 cm)...', 'info');
+            const element = preparePrintContent();
+            
+            // Bungkus dalam container sementara dengan lebar presisi 190mm (210mm - margin kiri kanan 2x10mm)
+            const wrapper = document.createElement('div');
+            wrapper.style.width = '190mm';
+            wrapper.style.background = '#ffffff';
+            wrapper.style.color = '#0f172a';
+            wrapper.appendChild(element);
+
+            const opt = {
+                margin:       [10, 10, 10, 10], // Margin 1 cm (10 mm) di semua sisi
+                filename:     `Rekap_Nilai_Ujian_Folio_${new Date().toISOString().slice(0,10)}.pdf`,
+                image:        { type: 'jpeg', quality: 0.98 },
+                html2canvas:  { scale: 2, useCORS: true },
+                jsPDF:        { unit: 'mm', format: [210, 330], orientation: 'portrait' } // Folio 21cm x 33cm
+            };
+
+            html2pdf().set(opt).from(wrapper).save().then(() => {
+                showToast('File PDF Folio (33 x 21 cm) berhasil diunduh!', 'success');
+            }).catch(err => {
+                showToast('Gagal membuat PDF: ' + err.message, 'error');
+            });
+        }
+
+        // Export ke Excel (.xlsx)
+        function exportToExcel() {
+            if (!db) return;
+            const res = db.exec("SELECT * FROM nilai_siswa ORDER BY id ASC");
+            if (res.length === 0 || res[0].values.length === 0) {
+                showToast('Tidak ada data untuk diekspor ke Excel.', 'error');
+                return;
+            }
+
+            const cols = res[0].columns;
+            const excelData = res[0].values.map((r, idx) => {
+                const obj = {};
+                cols.forEach((c, i) => obj[c] = r[i]);
+                return {
+                    'No': idx + 1,
+                    'Nama Siswa': obj.nama,
+                    'Kelas': obj.kelas,
+                    'Mata Pelajaran': obj.mapel,
+                    'Skor PG Biasa': Number(obj.skor_pg),
+                    'Skor PG Kompleks': Number(obj.skor_pgk),
+                    'Skor Menjodohkan': Number(obj.skor_mj),
+                    'Skor Isian Singkat': Number(obj.skor_is),
+                    'Skor Uraian': Number(obj.skor_ur),
+                    'Total Nilai (Desimal)': Number(obj.total_desimal),
+                    'Nilai Akhir (Bulat)': Number(obj.nilai_bulat)
+                };
+            });
+
+            const worksheet = XLSX.utils.json_to_sheet(excelData);
+            const workbook = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(workbook, worksheet, "Rekap Nilai Ujian");
+
+            // Atur lebar kolom otomatis
+            worksheet['!cols'] = [
+                { wch: 5 }, { wch: 25 }, { wch: 15 }, { wch: 22 },
+                { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
+                { wch: 14 }, { wch: 20 }, { wch: 18 }
+            ];
+
+            XLSX.writeFile(workbook, `Rekap_Nilai_Ujian_${new Date().toISOString().slice(0,10)}.xlsx`);
+            showToast('File Excel (.xlsx) berhasil diunduh!', 'success');
+        }
+
+        // =========================================================================
+        // 7. HELPER UI (TOAST NOTIFICATION & CUSTOM CONFIRM)
+        // =========================================================================
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toast-container');
+            const toast = document.createElement('div');
+            
+            const styles = {
+                success: 'bg-emerald-600 text-white border-emerald-700',
+                error:   'bg-rose-600 text-white border-rose-700',
+                info:    'bg-slate-800 text-white border-slate-700'
+            };
+
+            toast.className = `pointer-events-auto px-4 py-3 rounded-xl shadow-lg border text-xs font-medium flex items-center justify-between gap-3 transform transition-all duration-300 translate-y-0 opacity-100 ${styles[type] || styles.info}`;
+            toast.innerHTML = `
+                <span>${message}</span>
+                <button onclick="this.parentElement.remove()" class="opacity-75 hover:opacity-100">✕</button>
+            `;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', 'translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3500);
+        }
+
+        function showConfirmModal(title, message, onConfirm) {
+            const modal = document.getElementById('confirm-modal');
+            document.getElementById('confirm-title').textContent = title;
+            document.getElementById('confirm-message').textContent = message;
+            
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            const btnCancel = document.getElementById('confirm-cancel');
+            const btnOk = document.getElementById('confirm-ok');
+
+            const cleanup = () => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+                btnCancel.onclick = null;
+                btnOk.onclick = null;
+            };
+
+            btnCancel.onclick = cleanup;
+            btnOk.onclick = () => {
+                cleanup();
+                onConfirm();
+            };
+        }
+
+        function escapeHTML(str) {
+            return String(str).replace(/[&<>'"]/g, tag => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;'
+            }[tag]));
+        }
+
+        // Jalankan saat halaman dimuat
+        window.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            initSQLite();
+        });
+    </script>
+</body>
+</html>
+
+```
